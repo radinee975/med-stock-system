@@ -321,14 +321,17 @@ elif menu == "Отчетность":
                     pdf = FPDF()
                     pdf.add_page()
                     
-                    pdf.set_font("Arial", size=16, style='B')
+                    # ПОДКЛЮЧАЕМ ШРИФТ ROBOTO
+                    pdf.add_font('Roboto', '', 'Roboto-Regular.ttf', uni=True)
+                    pdf.set_font("Roboto", size=16, style='B')
+                    
                     pdf.cell(200, 10, txt="Отчет о состоянии запасов медикаментов", ln=True, align='C')
                     
-                    pdf.set_font("Arial", size=10)
+                    pdf.set_font("Roboto", size=10)
                     pdf.cell(200, 10, txt=f"Дата формирования: {datetime.now().strftime('%d.%m.%Y %H:%M')}", ln=True, align='C')
                     pdf.ln(10)
                     
-                    pdf.set_font("Arial", size=9, style='B')
+                    pdf.set_font("Roboto", size=9, style='B')
                     pdf.set_fill_color(200, 220, 255)
                     
                     pdf.cell(60, 8, "Наименование", border=1, fill=True)
@@ -337,7 +340,7 @@ elif menu == "Отчетность":
                     pdf.cell(20, 8, "Мин.", border=1, fill=True)
                     pdf.cell(30, 8, "Срок годности", border=1, fill=True, ln=True)
                     
-                    pdf.set_font("Arial", size=8)
+                    pdf.set_font("Roboto", size=8)
                     for index, row in df.iterrows():
                         name = str(row['name'])[:30]
                         pdf.cell(60, 8, name, border=1)
@@ -351,13 +354,13 @@ elif menu == "Отчетность":
                     warnings = df[df['current_qty'] <= df['min_level']]
                     if not warnings.empty:
                         pdf.ln(10)
-                        pdf.set_font("Arial", size=12, style='B')
+                        pdf.set_font("Roboto", size=12, style='B')
                         pdf.cell(200, 10, txt="ВНИМАНИЕ! Требуют пополнения:", ln=True)
-                        pdf.set_font("Arial", size=10)
+                        pdf.set_font("Roboto", size=10)
                         for index, row in warnings.iterrows():
                             pdf.cell(200, 8, txt=f"- {row['name']}: осталось {int(row['current_qty'])} (минимум {int(row['min_level'])})", ln=True)
                     
-                    pdf_output = pdf.output(dest='S').encode('latin-1')
+                    pdf_output = bytes(pdf.output())
                     
                     st.download_button(
                         label="Скачать PDF",
@@ -368,7 +371,7 @@ elif menu == "Отчетность":
                     )
                     st.success("PDF успешно сформирован!")
                 except Exception as e:
-                    st.error(f"Ошибка при создании PDF: {e}. Убедитесь, что библиотека fpdf2 установлена.")
+                    st.error(f"Ошибка при создании PDF: {e}")
     else:
         st.info("Нет данных для отчета.")
 

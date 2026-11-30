@@ -1,14 +1,30 @@
 import streamlit as st
 import sqlite3
 import pandas as pd
-from datetime import datetime, timedelta
+from datetime import datetime
 import io
+from fpdf import FPDF # Библиотека для PDF
 
-# Настройка страницы
+# ==========================================
+# 1. НАСТРОЙКА СТРАНИЦЫ И СТИЛИ
+# ==========================================
 st.set_page_config(page_title="Система управления запасами", layout="wide")
+
+st.markdown("""
+<style>
+    h1, h2, h3 { color: #0056b3 !important; font-family: 'Segoe UI', sans-serif; }
+    .stButton>button { background-color: #0056b3; color: white; border-radius: 8px; border: none; padding: 0.5rem 1rem; font-weight: 600; }
+    .stButton>button:hover { background-color: #004494; color: white; }
+    div[data-testid="stMetricValue"] { color: #0056b3; font-size: 2rem !important; font-weight: bold; }
+    section[data-testid="stSidebar"] { background-color: #ffffff; border-right: 1px solid #e0e0e0; }
+</style>
+""", unsafe_allow_html=True)
+
 st.title("Автоматизированная система управления запасами")
 
-# --- АВТОРИЗАЦИЯ (Пункт 5) ---
+# ==========================================
+# 2. АВТОРИЗАЦИЯ И РОЛИ
+# ==========================================
 if 'role' not in st.session_state:
     st.session_state['role'] = None
 
@@ -26,13 +42,14 @@ if st.session_state['role'] is None:
             st.rerun()
         else:
             st.error("Неверный логин или пароль!")
-    st.stop() # Останавливаем выполнение, пока не войдут
+    st.stop()
 
-# Подключение к БД
+# ==========================================
+# 3. ПОДКЛЮЧЕНИЕ К БАЗЕ ДАННЫХ SQLite
+# ==========================================
 conn = sqlite3.connect('stocks.db', check_same_thread=False)
 c = conn.cursor()
 
-# Создание таблиц (Добавлены category и expiry_date)
 c.execute('''CREATE TABLE IF NOT EXISTS stocks 
              (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, category TEXT, current_qty REAL, min_level REAL, expiry_date TEXT)''')
 c.execute('''CREATE TABLE IF NOT EXISTS history 
@@ -50,14 +67,18 @@ def get_history():
 def get_notifications():
     return pd.read_sql("SELECT * FROM notifications ORDER BY id DESC", conn)
 
-# --- ГЛОБАЛЬНАЯ ПРОВЕРКА УВЕДОМЛЕНИЙ ---
+# ==========================================
+# 4. ГЛОБАЛЬНЫЕ УВЕДОМЛЕНИЯ
+# ==========================================
 df_check = get_stocks()
 if not df_check.empty:
     warnings_check = df_check[df_check['current_qty'] <= df_check['min_level']]
     if not warnings_check.empty:
         st.toast(f"Внимание! {len(warnings_check)} препарат(ов) заканчивается на складе!", icon="⚠️")
 
-# --- БОКОВАЯ ПАНЕЛЬ ---
+# ==========================================
+# 5. БОКОВАЯ ПАНЕЛЬ
+# ==========================================
 with st.sidebar:
     st.markdown(f"### ПОЛЬЗОВАТЕЛЬ: {st.session_state['role'].upper()}")
     st.divider()
@@ -71,13 +92,14 @@ with st.sidebar:
         st.session_state['role'] = None
         st.rerun()
 
-# --- 1. ГЛАВНОЕ ТАБЛО ---
+# ==========================================
+# 6. ГЛАВНОЕ ТАБЛО
+# ==========================================
 if menu == "Главное табло":
     df = get_stocks()
     st.subheader("Сводка по запасам")
     
     if not df.empty:
-        # Добавляем проверку на срок годности для статистики
         df['expiry_date'] = pd.to_datetime(df['expiry_date'], errors='coerce')
         today = pd.Timestamp(datetime.now().date())
         expiring_soon = df[(df['expiry_date'] - today).dt.days <= 30].shape[0]
@@ -91,7 +113,6 @@ if menu == "Главное табло":
         st.divider()
         st.subheader("Текущие остатки")
         
-        # Поиск (Пункт 1)
         col_search, col_filter = st.columns(2)
         with col_search:
             search_query = st.text_input("Поиск по наименованию", "")
@@ -105,20 +126,16 @@ if menu == "Главное табло":
         if selected_cat != "Все":
             df_display = df_display[df_display['category'] == selected_cat]
             
-        # Форматируем даты для вывода
         df_display['expiry_date'] = pd.to_datetime(df_display['expiry_date']).dt.strftime('%d.%m.%Y')
         df_display = df_display[['name', 'category', 'current_qty', 'min_level', 'expiry_date']].copy()
         df_display['current_qty'] = df_display['current_qty'].astype(int)
         df_display['min_level'] = df_display['min_level'].astype(int)
         df_display.columns = ["Наименование", "Категория", "Остаток", "Мин. порог", "Срок годности"]
         
-        # УМНАЯ ПОДСВЕТКА (Пункты 1 и 4)
         def highlight_status(s):
             styles = [''] * len(s)
-            # Если остаток меньше минимума - красный
             if s['Остаток'] <= s['Мин. порог']:
                 styles = ['background-color: #ff4b4b; color: white; font-weight: bold'] * len(s)
-            # Если срок годности истекает или истек - желтый/оранжевый
             else:
                 exp_date = pd.to_datetime(s['Срок годности'], format='%d.%m.%Y')
                 days_left = (exp_date - today).days
@@ -130,7 +147,6 @@ if menu == "Главное табло":
         
         st.dataframe(df_display.style.apply(highlight_status, axis=1), use_container_width=True, hide_index=True)
         
-        # Детальное уведомление
         warnings = df[df['current_qty'] <= df['min_level']]
         if not warnings.empty:
             st.divider()
@@ -141,7 +157,6 @@ if menu == "Главное табло":
         else:
             st.success("Все запасы в норме. Пополнение не требуется.")
 
-        # Удаление (Только для админа)
         if st.session_state['role'] == 'admin':
             with st.expander("Удалить препарат со склада"):
                 stock_to_delete = st.selectbox(
@@ -161,13 +176,14 @@ if menu == "Главное табло":
     else:
         st.info("Склад пуст.")
 
-# --- 2. ПРИХОД И РАСХОД ---
+# ==========================================
+# 7. ПРИХОД И РАСХОД
+# ==========================================
 elif menu == "Приход и расход":
     df = get_stocks()
     if not df.empty:
         col1, col2 = st.columns(2)
         
-        # РАСХОД
         with col1:
             st.subheader("Списать (Расход)")
             selected_out = st.selectbox("Выберите препарат", df['id'].tolist(), format_func=lambda x: f"{df[df['id']==x]['name'].values[0]} (остаток: {int(df[df['id']==x]['current_qty'].values[0])})")
@@ -193,12 +209,10 @@ elif menu == "Приход и расход":
                     st.success("Списание выполнено.")
                     st.rerun()
 
-        # ПРИХОД (Пункт 2 - Умное пополнение)
         with col2:
             st.subheader("Пополнить (Приход)")
             selected_in = st.selectbox("Выберите препарат", df['id'].tolist(), format_func=lambda x: f"{df[df['id']==x]['name'].values[0]} (остаток: {int(df[df['id']==x]['current_qty'].values[0])})", key="in")
             
-            # Умная подсказка
             curr_q = df[df['id'] == selected_in]['current_qty'].values[0]
             min_l = df[df['id'] == selected_in]['min_level'].values[0]
             recommended_qty = max(1, int(min_l * 2 - curr_q))
@@ -216,7 +230,6 @@ elif menu == "Приход и расход":
                 st.success("Пополнение выполнено.")
                 st.rerun()
 
-        # Детальное уведомление
         st.divider()
         warnings_now = df[df['current_qty'] <= df['min_level']]
         if not warnings_now.empty:
@@ -225,7 +238,9 @@ elif menu == "Приход и расход":
                 clean_name = row['name'].replace('*', '').strip()
                 st.markdown(f"<b>{clean_name}</b> — осталось {int(row['current_qty'])} (минимальный порог: {int(row['min_level'])})", unsafe_allow_html=True)
 
-# --- 3. ДОБАВЛЕНИЕ ---
+# ==========================================
+# 8. ДОБАВЛЕНИЕ ЗАПАСА
+# ==========================================
 elif menu == "Добавление запаса":
     if st.session_state['role'] != 'admin':
         st.warning("Доступ запрещен. Только заведующий складом (admin) может добавлять препараты.")
@@ -249,7 +264,9 @@ elif menu == "Добавление запаса":
                     st.success("Препарат добавлен.")
                     st.rerun()
 
-# --- 4. УВЕДОМЛЕНИЯ ---
+# ==========================================
+# 9. УВЕДОМЛЕНИЯ
+# ==========================================
 elif menu == "Уведомления":
     st.subheader("Журнал уведомлений")
     notes = get_notifications()
@@ -262,30 +279,102 @@ elif menu == "Уведомления":
         notes_display.columns = ["Дата события", "Наименование", "Остаток", "Минимум"]
         st.dataframe(notes_display, use_container_width=True, hide_index=True)
 
-# --- 5. ОТЧЕТНОСТЬ ---
+# ==========================================
+# 10. ОТЧЕТНОСТЬ (Excel и PDF)
+# ==========================================
 elif menu == "Отчетность":
     st.subheader("Формирование отчетов")
     df = get_stocks()
+    
     if not df.empty:
-        output = io.BytesIO()
-        with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
-            df.to_excel(writer, sheet_name='Остатки', index=False)
-            if not get_notifications().empty:
-                get_notifications().to_excel(writer, sheet_name='Уведомления', index=False)
-            if not get_history().empty:
-                get_history().to_excel(writer, sheet_name='История', index=False)
+        col1, col2 = st.columns(2)
         
-        processed_data = output.getvalue()
-        st.download_button(
-            label="Скачать отчет в Excel",
-            data=processed_data,
-            file_name=f"report_{datetime.now().strftime('%Y-%m-%d')}.xlsx",
-            mime="application/vnd.ms-excel"
-        )
+        # --- ЭКСПОРТ В EXCEL ---
+        with col1:
+            st.markdown("### Экспорт в Excel")
+            st.write("Полная выгрузка всех таблиц базы данных (Остатки, Уведомления, История).")
+            
+            output = io.BytesIO()
+            with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
+                df.to_excel(writer, sheet_name='Остатки', index=False)
+                if not get_notifications().empty:
+                    get_notifications().to_excel(writer, sheet_name='Уведомления', index=False)
+                if not get_history().empty:
+                    get_history().to_excel(writer, sheet_name='История', index=False)
+            
+            processed_data = output.getvalue()
+            st.download_button(
+                label="Скачать отчет в Excel",
+                data=processed_data,
+                file_name=f"report_{datetime.now().strftime('%Y-%m-%d')}.xlsx",
+                mime="application/vnd.ms-excel",
+                use_container_width=True
+            )
+
+        # --- ЭКСПОРТ В PDF ---
+        with col2:
+            st.markdown("### Экспорт в PDF")
+            st.write("Официальный бланк отчета о состоянии склада (для печати).")
+            
+            if st.button("Сформировать PDF", type="primary", use_container_width=True):
+                try:
+                    pdf = FPDF()
+                    pdf.add_page()
+                    
+                    pdf.set_font("Arial", size=16, style='B')
+                    pdf.cell(200, 10, txt="Отчет о состоянии запасов медикаментов", ln=True, align='C')
+                    
+                    pdf.set_font("Arial", size=10)
+                    pdf.cell(200, 10, txt=f"Дата формирования: {datetime.now().strftime('%d.%m.%Y %H:%M')}", ln=True, align='C')
+                    pdf.ln(10)
+                    
+                    pdf.set_font("Arial", size=9, style='B')
+                    pdf.set_fill_color(200, 220, 255)
+                    
+                    pdf.cell(60, 8, "Наименование", border=1, fill=True)
+                    pdf.cell(30, 8, "Категория", border=1, fill=True)
+                    pdf.cell(20, 8, "Остаток", border=1, fill=True)
+                    pdf.cell(20, 8, "Мин.", border=1, fill=True)
+                    pdf.cell(30, 8, "Срок годности", border=1, fill=True, ln=True)
+                    
+                    pdf.set_font("Arial", size=8)
+                    for index, row in df.iterrows():
+                        name = str(row['name'])[:30]
+                        pdf.cell(60, 8, name, border=1)
+                        pdf.cell(30, 8, str(row['category']), border=1)
+                        pdf.cell(20, 8, str(int(row['current_qty'])), border=1)
+                        pdf.cell(20, 8, str(int(row['min_level'])), border=1)
+                        
+                        exp_date = pd.to_datetime(row['expiry_date']).strftime('%d.%m.%Y')
+                        pdf.cell(30, 8, exp_date, border=1, ln=True)
+                    
+                    warnings = df[df['current_qty'] <= df['min_level']]
+                    if not warnings.empty:
+                        pdf.ln(10)
+                        pdf.set_font("Arial", size=12, style='B')
+                        pdf.cell(200, 10, txt="ВНИМАНИЕ! Требуют пополнения:", ln=True)
+                        pdf.set_font("Arial", size=10)
+                        for index, row in warnings.iterrows():
+                            pdf.cell(200, 8, txt=f"- {row['name']}: осталось {int(row['current_qty'])} (минимум {int(row['min_level'])})", ln=True)
+                    
+                    pdf_output = pdf.output(dest='S').encode('latin-1')
+                    
+                    st.download_button(
+                        label="Скачать PDF",
+                        data=pdf_output,
+                        file_name=f"report_{datetime.now().strftime('%Y-%m-%d')}.pdf",
+                        mime="application/pdf",
+                        use_container_width=True
+                    )
+                    st.success("PDF успешно сформирован!")
+                except Exception as e:
+                    st.error(f"Ошибка при создании PDF: {e}. Убедитесь, что библиотека fpdf2 установлена.")
     else:
         st.info("Нет данных для отчета.")
 
-# --- 6. ЖУРНАЛ ---
+# ==========================================
+# 11. ЖУРНАЛ ОПЕРАЦИЙ
+# ==========================================
 elif menu == "Журнал операций":
     st.subheader("История операций")
     hist = get_history()

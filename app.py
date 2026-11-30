@@ -321,17 +321,17 @@ elif menu == "Отчетность":
                     pdf = FPDF()
                     pdf.add_page()
                     
-                    # ПОДКЛЮЧАЕМ ШРИФТ ROBOTO
+                    # ПОДКЛЮЧАЕМ ШРИФТ ROBOTO (БЕЗ ЖИРНОГО)
                     pdf.add_font('Roboto', '', 'Roboto-Regular.ttf', uni=True)
-                    pdf.set_font("Roboto", size=16, style='B')
                     
+                    pdf.set_font("Roboto", size=16)
                     pdf.cell(200, 10, txt="Отчет о состоянии запасов медикаментов", ln=True, align='C')
                     
                     pdf.set_font("Roboto", size=10)
                     pdf.cell(200, 10, txt=f"Дата формирования: {datetime.now().strftime('%d.%m.%Y %H:%M')}", ln=True, align='C')
                     pdf.ln(10)
                     
-                    pdf.set_font("Roboto", size=9, style='B')
+                    pdf.set_font("Roboto", size=9)
                     pdf.set_fill_color(200, 220, 255)
                     
                     pdf.cell(60, 8, "Наименование", border=1, fill=True)
@@ -354,7 +354,7 @@ elif menu == "Отчетность":
                     warnings = df[df['current_qty'] <= df['min_level']]
                     if not warnings.empty:
                         pdf.ln(10)
-                        pdf.set_font("Roboto", size=12, style='B')
+                        pdf.set_font("Roboto", size=12)
                         pdf.cell(200, 10, txt="ВНИМАНИЕ! Требуют пополнения:", ln=True)
                         pdf.set_font("Roboto", size=10)
                         for index, row in warnings.iterrows():

@@ -311,7 +311,7 @@ elif menu == "Отчетность":
                 use_container_width=True
             )
 
-        # --- ЭКСПОРТ В PDF ---
+                # --- ЭКСПОРТ В PDF ---
         with col2:
             st.markdown("### Экспорт в PDF")
             st.write("Официальный бланк отчета о состоянии склада (для печати).")
@@ -321,45 +321,80 @@ elif menu == "Отчетность":
                     pdf = FPDF()
                     pdf.add_page()
                     
-                    # ПОДКЛЮЧАЕМ ШРИФТ ROBOTO (БЕЗ ЖИРНОГО)
+                    # Подключаем шрифт
                     pdf.add_font('Roboto', '', 'Roboto-Regular.ttf', uni=True)
                     
-                    pdf.set_font("Roboto", size=16)
-                    pdf.cell(200, 10, txt="Отчет о состоянии запасов медикаментов", ln=True, align='C')
-                    
+                    # --- ШАПКА ДОКУМЕНТА ---
                     pdf.set_font("Roboto", size=10)
-                    pdf.cell(200, 10, txt=f"Дата формирования: {datetime.now().strftime('%d.%m.%Y %H:%M')}", ln=True, align='C')
-                    pdf.ln(10)
+                    pdf.cell(100, 6, "ООО «Медицинский Центр»", ln=0)
+                    pdf.cell(90, 6, "Форма № 42-МЕД", ln=1, align='R')
+                    pdf.cell(100, 6, "Складской отдел", ln=0)
+                    pdf.cell(90, 6, f"Дата: {datetime.now().strftime('%d.%m.%Y')}", ln=1, align='R')
                     
+                    pdf.ln(5)
+                    pdf.set_line_width(0.5)
+                    pdf.line(10, pdf.get_y(), 200, pdf.get_y()) # Горизонтальная линия
+                    pdf.ln(10)
+
+                    # --- ЗАГОЛОВОК ---
+                    pdf.set_font("Roboto", size=16)
+                    pdf.cell(0, 10, "ОТЧЕТ О СОСТОЯНИИ ЗАПАСОВ", ln=1, align='C')
+                    pdf.set_font("Roboto", size=12)
+                    pdf.cell(0, 8, "медикаментов и расходных материалов", ln=1, align='C')
+                    pdf.ln(10)
+
+                    # --- ОБЩАЯ СТАТИСТИКА ---
+                    pdf.set_font("Roboto", size=10)
+                    pdf.cell(0, 6, f"Всего номенклатурных единиц: {len(df)}", ln=1)
+                    pdf.cell(0, 6, f"Общее количество на складе: {int(df['current_qty'].sum())} шт.", ln=1)
+                    
+                    warnings = df[df['current_qty'] <= df['min_level']]
+                    pdf.cell(0, 6, f"Позиций, требующих пополнения: {len(warnings)}", ln=1)
+                    pdf.ln(5)
+
+                    # --- ТАБЛИЦА ---
                     pdf.set_font("Roboto", size=9)
                     pdf.set_fill_color(200, 220, 255)
                     
-                    pdf.cell(60, 8, "Наименование", border=1, fill=True)
-                    pdf.cell(30, 8, "Категория", border=1, fill=True)
-                    pdf.cell(20, 8, "Остаток", border=1, fill=True)
-                    pdf.cell(20, 8, "Мин.", border=1, fill=True)
-                    pdf.cell(30, 8, "Срок годности", border=1, fill=True, ln=True)
+                    # Шапка таблицы
+                    pdf.cell(60, 8, "Наименование", border=1, fill=True, align='C')
+                    pdf.cell(30, 8, "Категория", border=1, fill=True, align='C')
+                    pdf.cell(20, 8, "Остаток", border=1, fill=True, align='C')
+                    pdf.cell(20, 8, "Мин.", border=1, fill=True, align='C')
+                    pdf.cell(30, 8, "Срок годности", border=1, fill=True, align='C', ln=True)
                     
+                    # Строки таблицы
                     pdf.set_font("Roboto", size=8)
                     for index, row in df.iterrows():
-                        name = str(row['name'])[:30]
+                        name = str(row['name'])[:35]
                         pdf.cell(60, 8, name, border=1)
                         pdf.cell(30, 8, str(row['category']), border=1)
-                        pdf.cell(20, 8, str(int(row['current_qty'])), border=1)
-                        pdf.cell(20, 8, str(int(row['min_level'])), border=1)
+                        pdf.cell(20, 8, str(int(row['current_qty'])), border=1, align='C')
+                        pdf.cell(20, 8, str(int(row['min_level'])), border=1, align='C')
                         
                         exp_date = pd.to_datetime(row['expiry_date']).strftime('%d.%m.%Y')
-                        pdf.cell(30, 8, exp_date, border=1, ln=True)
+                        pdf.cell(30, 8, exp_date, border=1, align='C', ln=True)
                     
-                    warnings = df[df['current_qty'] <= df['min_level']]
+                    # --- БЛОК ПРОБЛЕМНЫХ ПОЗИЦИЙ ---
                     if not warnings.empty:
                         pdf.ln(10)
-                        pdf.set_font("Roboto", size=12)
-                        pdf.cell(200, 10, txt="ВНИМАНИЕ! Требуют пополнения:", ln=True)
-                        pdf.set_font("Roboto", size=10)
+                        pdf.set_font("Roboto", size=11)
+                        pdf.cell(0, 8, "ПЕРЕЧЕНЬ ПОЗИЦИЙ, ТРЕБУЮЩИХ ПОПОЛНЕНИЯ:", ln=1)
+                        pdf.set_font("Roboto", size=9)
+                        
+                        # Делаем красивую рамку для этого блока
+                        pdf.set_fill_color(255, 230, 230) # Светло-красный фон
                         for index, row in warnings.iterrows():
-                            pdf.cell(200, 8, txt=f"- {row['name']}: осталось {int(row['current_qty'])} (минимум {int(row['min_level'])})", ln=True)
+                            text = f"- {row['name']}: остаток {int(row['current_qty'])} (норматив {int(row['min_level'])})"
+                            pdf.cell(0, 6, text, ln=1, fill=True)
                     
+                    # --- ПОДПИСЬ ---
+                    pdf.ln(15)
+                    pdf.set_font("Roboto", size=10)
+                    pdf.cell(100, 6, "Заведующий складом: _________________", ln=0)
+                    pdf.cell(90, 6, f"Дата печати: {datetime.now().strftime('%d.%m.%Y %H:%M')}", ln=1, align='R')
+
+                    # Сохраняем
                     pdf_output = bytes(pdf.output())
                     
                     st.download_button(
@@ -372,8 +407,6 @@ elif menu == "Отчетность":
                     st.success("PDF успешно сформирован!")
                 except Exception as e:
                     st.error(f"Ошибка при создании PDF: {e}")
-    else:
-        st.info("Нет данных для отчета.")
 
 # ==========================================
 # 11. ЖУРНАЛ ОПЕРАЦИЙ

@@ -1,21 +1,44 @@
 import streamlit as st
 import sqlite3
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timedelta
+import io
 
 # Настройка страницы
-st.set_page_config(page_title="Склад медикаментов", layout="wide")
-st.title("Автоматизированная система учёта медикаментов")
+st.set_page_config(page_title="Система управления запасами", layout="wide")
+st.title("Автоматизированная система управления запасами")
+
+# --- АВТОРИЗАЦИЯ (Пункт 5) ---
+if 'role' not in st.session_state:
+    st.session_state['role'] = None
+
+if st.session_state['role'] is None:
+    st.subheader("Вход в систему")
+    login = st.text_input("Логин (admin или doctor)")
+    password = st.text_input("Пароль", type="password")
+    
+    if st.button("Войти"):
+        if login == "admin" and password == "admin":
+            st.session_state['role'] = 'admin'
+            st.rerun()
+        elif login == "doctor" and password == "doctor":
+            st.session_state['role'] = 'doctor'
+            st.rerun()
+        else:
+            st.error("Неверный логин или пароль!")
+    st.stop() # Останавливаем выполнение, пока не войдут
 
 # Подключение к БД
-conn = sqlite3.connect('med_stocks.db', check_same_thread=False)
+conn = sqlite3.connect('stocks.db', check_same_thread=False)
 c = conn.cursor()
 
-# Создание таблиц
+# Создание таблиц (Добавлены category и expiry_date)
 c.execute('''CREATE TABLE IF NOT EXISTS stocks 
-             (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, current_qty REAL, min_level REAL)''')
+             (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, category TEXT, current_qty REAL, min_level REAL, expiry_date TEXT)''')
 c.execute('''CREATE TABLE IF NOT EXISTS history 
              (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, action TEXT, med_name TEXT, qty REAL)''')
+c.execute('''CREATE TABLE IF NOT EXISTS notifications 
+             (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, med_name TEXT, current_qty REAL, min_level REAL)''')
 conn.commit()
 
 def get_stocks():
@@ -24,193 +47,254 @@ def get_stocks():
 def get_history():
     return pd.read_sql("SELECT * FROM history ORDER BY id DESC", conn)
 
-# --- ОФОРМЛЕНИЕ БОКОВОЙ ПАНЕЛИ (Пункт 1) ---
+def get_notifications():
+    return pd.read_sql("SELECT * FROM notifications ORDER BY id DESC", conn)
+
+# --- ГЛОБАЛЬНАЯ ПРОВЕРКА УВЕДОМЛЕНИЙ ---
+df_check = get_stocks()
+if not df_check.empty:
+    warnings_check = df_check[df_check['current_qty'] <= df_check['min_level']]
+    if not warnings_check.empty:
+        st.toast(f"Внимание! {len(warnings_check)} препарат(ов) заканчивается на складе!", icon="⚠️")
+
+# --- БОКОВАЯ ПАНЕЛЬ ---
 with st.sidebar:
-    st.markdown("### МЕДИЦИНСКИЙ СКЛАД")
-    st.caption("Версия 1.0")
+    st.markdown(f"### ПОЛЬЗОВАТЕЛЬ: {st.session_state['role'].upper()}")
     st.divider()
-    
     menu = st.radio(
         "Навигация",
-        ["Главное табло", "Оформление расхода", "Добавление препарата", "Журнал операций"],
+        ["Главное табло", "Приход и расход", "Добавление запаса", "Уведомления", "Отчетность", "Журнал операций"],
         label_visibility="collapsed"
     )
-    
     st.divider()
-    st.caption("Система учета медикаментов\nдля нужд больницы.")
+    if st.button("Выйти из системы"):
+        st.session_state['role'] = None
+        st.rerun()
 
-# --- СТРАНИЦА 1: ГЛАВНОЕ ТАБЛО (Дашборд + Таблица + Удаление) ---
+# --- 1. ГЛАВНОЕ ТАБЛО ---
 if menu == "Главное табло":
     df = get_stocks()
-    st.subheader("Сводка по складу")
+    st.subheader("Сводка по запасам")
     
     if not df.empty:
-        total_items = len(df)
-        total_qty = df['current_qty'].sum()
+        # Добавляем проверку на срок годности для статистики
+        df['expiry_date'] = pd.to_datetime(df['expiry_date'], errors='coerce')
+        today = pd.Timestamp(datetime.now().date())
+        expiring_soon = df[(df['expiry_date'] - today).dt.days <= 30].shape[0]
+        
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Всего наименований", len(df))
+        col2.metric("Общее количество", int(df['current_qty'].sum())) 
+        col3.metric("Требуют пополнения", len(df[df['current_qty'] <= df['min_level']]))
+        col4.metric("Истекает срок (30 дн)", expiring_soon)
+
+        st.divider()
+        st.subheader("Текущие остатки")
+        
+        # Поиск (Пункт 1)
+        col_search, col_filter = st.columns(2)
+        with col_search:
+            search_query = st.text_input("Поиск по наименованию", "")
+        with col_filter:
+            categories = ["Все"] + df['category'].unique().tolist()
+            selected_cat = st.selectbox("Фильтр по категории", categories)
+            
+        df_display = df.copy()
+        if search_query:
+            df_display = df_display[df_display['name'].str.contains(search_query, case=False, na=False)]
+        if selected_cat != "Все":
+            df_display = df_display[df_display['category'] == selected_cat]
+            
+        # Форматируем даты для вывода
+        df_display['expiry_date'] = pd.to_datetime(df_display['expiry_date']).dt.strftime('%d.%m.%Y')
+        df_display = df_display[['name', 'category', 'current_qty', 'min_level', 'expiry_date']].copy()
+        df_display['current_qty'] = df_display['current_qty'].astype(int)
+        df_display['min_level'] = df_display['min_level'].astype(int)
+        df_display.columns = ["Наименование", "Категория", "Остаток", "Мин. порог", "Срок годности"]
+        
+        # УМНАЯ ПОДСВЕТКА (Пункты 1 и 4)
+        def highlight_status(s):
+            styles = [''] * len(s)
+            # Если остаток меньше минимума - красный
+            if s['Остаток'] <= s['Мин. порог']:
+                styles = ['background-color: #ff4b4b; color: white; font-weight: bold'] * len(s)
+            # Если срок годности истекает или истек - желтый/оранжевый
+            else:
+                exp_date = pd.to_datetime(s['Срок годности'], format='%d.%m.%Y')
+                days_left = (exp_date - today).days
+                if days_left <= 30 and days_left >= 0:
+                    styles = ['background-color: #ffcc00; color: black; font-weight: bold'] * len(s)
+                elif days_left < 0:
+                    styles = ['background-color: #ff8c00; color: white; font-weight: bold'] * len(s)
+            return styles
+        
+        st.dataframe(df_display.style.apply(highlight_status, axis=1), use_container_width=True, hide_index=True)
+        
+        # Детальное уведомление
         warnings = df[df['current_qty'] <= df['min_level']]
-        total_warnings = len(warnings)
-
-        # Плашки со статистикой
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Всего наименований", total_items)
-        col2.metric("Общее количество единиц", int(total_qty))
-        col3.metric("Требуют пополнения", total_warnings)
-
-        st.divider()
-        
-        # ТАБЛИЦА ОСТАТКОВ
-        st.subheader("Текущие остатки на складе")
-        
-        df_display = df[['name', 'current_qty', 'min_level']].copy()
-        df_display.columns = ["Препарат", "Текущий остаток", "Минимальный порог"]
-        
-        st.dataframe(df_display, use_container_width=True, hide_index=True)
-        
-        # БЛОК УДАЛЕНИЯ ИЗ ТАБЛИЦЫ (Пункт 3)
-        with st.expander("Удалить препарат со склада"):
-            stock_to_delete = st.selectbox(
-                "Выберите препарат для удаления", 
-                df['id'].tolist(), 
-                format_func=lambda x: df[df['id']==x]['name'].values[0],
-                key="del_stock"
-            )
-            if st.button("Удалить выбранный препарат", type="primary", key="btn_del_stock"):
-                # Удаляем из остатков
-                c.execute("DELETE FROM stocks WHERE id = ?", (stock_to_delete,))
-                conn.commit()
-                st.success("Препарат удален со склада.")
-                st.rerun()
-
-        st.divider()
-
-        if total_warnings > 0:
-            st.error("ВНИМАНИЕ! Есть препараты, требующие пополнения.")
+        if not warnings.empty:
+            st.divider()
+            st.error("ВНИМАНИЕ! Следующие препараты достигли минимального уровня:")
+            for index, row in warnings.iterrows():
+                clean_name = row['name'].replace('*', '').strip()
+                st.markdown(f"<b>{clean_name}</b> — осталось {int(row['current_qty'])} (минимальный порог: {int(row['min_level'])})", unsafe_allow_html=True)
         else:
-            st.success("Все запасы в норме.")
+            st.success("Все запасы в норме. Пополнение не требуется.")
 
-    else:
-        st.info("Склад пуст. Перейдите в раздел 'Добавление препарата'.")
-
-# --- СТРАНИЦА 2: ОФОРМЛЕНИЕ РАСХОДА ---
-elif menu == "Оформление расхода":
-    df = get_stocks()
-    
-    if df.empty:
-        st.info("На складе пока пусто.")
-    else:
-        st.subheader("Списать препарат (Расход)")
-        selected_stock = st.selectbox(
-            "Выберите препарат", 
-            df['id'].tolist(), 
-            format_func=lambda x: f"{df[df['id']==x]['name'].values[0]} (остаток: {df[df['id']==x]['current_qty'].values[0]})"
-        )
-        
-        col1, col2 = st.columns([3, 1])
-        with col1:
-            write_off_qty = st.number_input("Сколько израсходовано?", min_value=1.0, step=1.0)
-        with col2:
-            st.write("") 
-            st.write("")
-            if st.button("Списать", type="primary", use_container_width=True):
-                current_qty = df[df['id'] == selected_stock]['current_qty'].values[0]
-                med_name = df[df['id'] == selected_stock]['name'].values[0]
-                
-                if write_off_qty > current_qty:
-                    st.error(f"Ошибка: на складе только {current_qty} ед.")
-                else:
-                    c.execute("UPDATE stocks SET current_qty = current_qty - ? WHERE id = ?", (write_off_qty, selected_stock))
+        # Удаление (Только для админа)
+        if st.session_state['role'] == 'admin':
+            with st.expander("Удалить препарат со склада"):
+                stock_to_delete = st.selectbox(
+                    "Выберите препарат для удаления", 
+                    df['id'].tolist(), 
+                    format_func=lambda x: f"{df[df['id']==x]['name'].values[0]}",
+                    key="del_stock_select"
+                )
+                if st.button("Удалить выбранный препарат", type="primary"):
+                    med_name = df[df['id'] == stock_to_delete]['name'].values[0]
+                    c.execute("DELETE FROM stocks WHERE id = ?", (stock_to_delete,))
                     now = datetime.now().strftime("%Y-%m-%d %H:%M")
-                    c.execute("INSERT INTO history (date, action, med_name, qty) VALUES (?, 'Расход', ?, ?)", (now, med_name, write_off_qty))
+                    c.execute("INSERT INTO history (date, action, med_name, qty) VALUES (?, 'Удаление', ?, 0)", (now, med_name))
+                    conn.commit()
+                    st.success(f"Препарат '{med_name}' удален.")
+                    st.rerun()
+    else:
+        st.info("Склад пуст.")
+
+# --- 2. ПРИХОД И РАСХОД ---
+elif menu == "Приход и расход":
+    df = get_stocks()
+    if not df.empty:
+        col1, col2 = st.columns(2)
+        
+        # РАСХОД
+        with col1:
+            st.subheader("Списать (Расход)")
+            selected_out = st.selectbox("Выберите препарат", df['id'].tolist(), format_func=lambda x: f"{df[df['id']==x]['name'].values[0]} (остаток: {int(df[df['id']==x]['current_qty'].values[0])})")
+            qty_out = st.number_input("Сколько израсходовано?", min_value=1.0, step=1.0)
+            if st.button("Списать", type="primary"):
+                curr_qty = df[df['id'] == selected_out]['current_qty'].values[0]
+                med_name = df[df['id'] == selected_out]['name'].values[0]
+                
+                if qty_out > curr_qty:
+                    st.error("Недостаточно запаса!")
+                else:
+                    c.execute("UPDATE stocks SET current_qty = current_qty - ? WHERE id = ?", (qty_out, selected_out))
+                    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+                    c.execute("INSERT INTO history (date, action, med_name, qty) VALUES (?, 'Расход', ?, ?)", (now, med_name, qty_out))
+                    
+                    new_qty = curr_qty - qty_out
+                    min_lvl = df[df['id'] == selected_out]['min_level'].values[0]
+                    if new_qty <= min_lvl:
+                        c.execute("INSERT INTO notifications (date, med_name, current_qty, min_level) VALUES (?, ?, ?, ?)", 
+                                  (now, med_name, new_qty, min_lvl))
+                    
                     conn.commit()
                     st.success("Списание выполнено.")
                     st.rerun()
 
-        st.divider()
-        st.subheader("Требуется пополнение")
-        warnings = df[df['current_qty'] <= df['min_level']]
-        
-        if warnings.empty:
-            st.success("Все запасы в норме.")
-        else:
-            for index, row in warnings.iterrows():
-                st.error(f"**{row['name']}**: остаток {row['current_qty']} (минимум {row['min_level']})")
-                with st.expander("Пополнить запас"):
-                    add_qty = st.number_input("Сколько добавить?", min_value=1.0, value=row['min_level'], key=f"in_{row['id']}")
-                    if st.button("Пополнить", key=f"btn_{row['id']}", type="primary"):
-                        c.execute("UPDATE stocks SET current_qty = current_qty + ? WHERE id = ?", (add_qty, row['id']))
-                        now = datetime.now().strftime("%Y-%m-%d %H:%M")
-                        c.execute("INSERT INTO history (date, action, med_name, qty) VALUES (?, 'Приход', ?, ?)", (now, row['name'], add_qty))
-                        conn.commit()
-                        st.success("Пополнение выполнено.")
-                        st.rerun()
-
-# --- СТРАНИЦА 3: ДОБАВИТЬ ПРЕПАРАТ ---
-elif menu == "Добавление препарата":
-    st.subheader("Добавление нового препарата")
-    
-    with st.form("add_form"):
-        name = st.text_input("Наименование препарата", placeholder="Например: Анальгин (ампулы)")
-        current_qty = st.number_input("Начальное количество", min_value=0.0, step=1.0)
-        min_level = st.number_input("Минимальный уровень", min_value=0.0, step=1.0)
-        
-        if st.form_submit_button("Добавить на склад", type="primary"):
-            if name:
-                c.execute("INSERT INTO stocks (name, current_qty, min_level) VALUES (?, ?, ?)", (name, current_qty, min_level))
+        # ПРИХОД (Пункт 2 - Умное пополнение)
+        with col2:
+            st.subheader("Пополнить (Приход)")
+            selected_in = st.selectbox("Выберите препарат", df['id'].tolist(), format_func=lambda x: f"{df[df['id']==x]['name'].values[0]} (остаток: {int(df[df['id']==x]['current_qty'].values[0])})", key="in")
+            
+            # Умная подсказка
+            curr_q = df[df['id'] == selected_in]['current_qty'].values[0]
+            min_l = df[df['id'] == selected_in]['min_level'].values[0]
+            recommended_qty = max(1, int(min_l * 2 - curr_q))
+            
+            st.write(f"Рекомендуется закупить: {recommended_qty} шт. (до уровня 2x минимума)")
+            
+            qty_in = st.number_input("Сколько добавить?", min_value=1.0, step=1.0, value=float(recommended_qty))
+            
+            if st.button("Пополнить", type="primary"):
+                med_name = df[df['id'] == selected_in]['name'].values[0]
+                c.execute("UPDATE stocks SET current_qty = current_qty + ? WHERE id = ?", (qty_in, selected_in))
                 now = datetime.now().strftime("%Y-%m-%d %H:%M")
-                c.execute("INSERT INTO history (date, action, med_name, qty) VALUES (?, 'Первичный приход', ?, ?)", (now, name, current_qty))
+                c.execute("INSERT INTO history (date, action, med_name, qty) VALUES (?, 'Приход', ?, ?)", (now, med_name, qty_in))
                 conn.commit()
-                st.success(f"Препарат '{name}' добавлен.")
-            else:
-                st.error("Введите наименование.")
+                st.success("Пополнение выполнено.")
+                st.rerun()
 
-# --- СТРАНИЦА 4: ИСТОРИЯ (Редактирование даты и удаление) ---
-elif menu == "Журнал операций":
-    st.subheader("Журнал операций")
-    hist = get_history()
-    
-    if hist.empty:
-        st.info("Операций пока не было.")
-    else:
-        # Отображаем таблицу
-        hist_display = hist[['date', 'action', 'med_name', 'qty']].copy()
-        hist_display.columns = ["Дата и время", "Действие", "Препарат", "Количество"]
-        st.dataframe(hist_display, use_container_width=True, hide_index=True)
-        
+        # Детальное уведомление
         st.divider()
+        warnings_now = df[df['current_qty'] <= df['min_level']]
+        if not warnings_now.empty:
+            st.error("ВНИМАНИЕ! Следующие препараты достигли минимального уровня:")
+            for index, row in warnings_now.iterrows():
+                clean_name = row['name'].replace('*', '').strip()
+                st.markdown(f"<b>{clean_name}</b> — осталось {int(row['current_qty'])} (минимальный порог: {int(row['min_level'])})", unsafe_allow_html=True)
+
+# --- 3. ДОБАВЛЕНИЕ ---
+elif menu == "Добавление запаса":
+    if st.session_state['role'] != 'admin':
+        st.warning("Доступ запрещен. Только заведующий складом (admin) может добавлять препараты.")
+    else:
+        st.subheader("Добавление нового запаса")
+        with st.form("add_form"):
+            name = st.text_input("Наименование препарата")
+            category = st.selectbox("Категория", ["Антибиотики", "Обезболивающие", "Витамины", "Перевязочные", "Прочее"])
+            current_qty = st.number_input("Начальное количество", min_value=0.0, step=1.0)
+            min_level = st.number_input("Минимальный уровень", min_value=0.0, step=1.0)
+            expiry_date = st.date_input("Срок годности")
+            
+            if st.form_submit_button("Добавить на склад"):
+                if name:
+                    clean_name = name.replace('*', '').strip()
+                    c.execute("INSERT INTO stocks (name, category, current_qty, min_level, expiry_date) VALUES (?, ?, ?, ?, ?)", 
+                              (clean_name, category, current_qty, min_level, expiry_date.strftime('%Y-%m-%d')))
+                    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+                    c.execute("INSERT INTO history (date, action, med_name, qty) VALUES (?, 'Создание', ?, ?)", (now, clean_name, current_qty))
+                    conn.commit()
+                    st.success("Препарат добавлен.")
+                    st.rerun()
+
+# --- 4. УВЕДОМЛЕНИЯ ---
+elif menu == "Уведомления":
+    st.subheader("Журнал уведомлений")
+    notes = get_notifications()
+    if notes.empty:
+        st.success("Уведомлений не было.")
+    else:
+        notes_display = notes[['date', 'med_name', 'current_qty', 'min_level']].copy()
+        notes_display['current_qty'] = notes_display['current_qty'].astype(int)
+        notes_display['min_level'] = notes_display['min_level'].astype(int)
+        notes_display.columns = ["Дата события", "Наименование", "Остаток", "Минимум"]
+        st.dataframe(notes_display, use_container_width=True, hide_index=True)
+
+# --- 5. ОТЧЕТНОСТЬ ---
+elif menu == "Отчетность":
+    st.subheader("Формирование отчетов")
+    df = get_stocks()
+    if not df.empty:
+        output = io.BytesIO()
+        with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
+            df.to_excel(writer, sheet_name='Остатки', index=False)
+            if not get_notifications().empty:
+                get_notifications().to_excel(writer, sheet_name='Уведомления', index=False)
+            if not get_history().empty:
+                get_history().to_excel(writer, sheet_name='История', index=False)
         
-        # БЛОК РЕДАКТИРОВАНИЯ (Пункт 2)
-        st.subheader("Редактирование записи")
-        with st.expander("Изменить дату или удалить запись"):
-            op_id = st.selectbox(
-                "Выберите ID операции", 
-                hist['id'].tolist(),
-                format_func=lambda x: f"ID {x}: {hist[hist['id']==x]['med_name'].values[0]} ({hist[hist['id']==x]['action'].values[0]})"
-            )
-            
-            # Получаем текущие данные выбранной записи
-            current_date_str = hist[hist['id']==op_id]['date'].values[0]
-            try:
-                current_date = datetime.strptime(current_date_str, "%Y-%m-%d %H:%M")
-            except:
-                current_date = datetime.now()
-            
-            # Виджет выбора новой даты
-            new_date = st.date_input("Новая дата", value=current_date.date())
-            new_time = st.time_input("Новое время", value=current_date.time())
-            
-            col1, col2 = st.columns(2)
-            with col1:
-                if st.button("Сохранить новую дату", type="primary"):
-                    new_datetime_str = f"{new_date} {new_time.strftime('%H:%M')}"
-                    c.execute("UPDATE history SET date = ? WHERE id = ?", (new_datetime_str, op_id))
-                    conn.commit()
-                    st.success("Дата обновлена.")
-                    st.rerun()
-            with col2:
-                if st.button("Удалить запись из журнала", type="primary"):
-                    c.execute("DELETE FROM history WHERE id = ?", (op_id,))
-                    conn.commit()
-                    st.success("Запись удалена.")
-                    st.rerun()
+        processed_data = output.getvalue()
+        st.download_button(
+            label="Скачать отчет в Excel",
+            data=processed_data,
+            file_name=f"report_{datetime.now().strftime('%Y-%m-%d')}.xlsx",
+            mime="application/vnd.ms-excel"
+        )
+    else:
+        st.info("Нет данных для отчета.")
+
+# --- 6. ЖУРНАЛ ---
+elif menu == "Журнал операций":
+    st.subheader("История операций")
+    hist = get_history()
+    if not hist.empty:
+        hist_display = hist[['date', 'action', 'med_name', 'qty']].copy()
+        hist_display['qty'] = hist_display['qty'].astype(int)
+        hist_display.columns = ["Дата", "Действие", "Наименование", "Количество"]
+        st.dataframe(hist_display, use_container_width=True, hide_index=True)
+    else:
+        st.info("Операций пока не было.")
 
 conn.close()
